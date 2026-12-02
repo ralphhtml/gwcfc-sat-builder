@@ -1,0 +1,50 @@
+name: Widget screenshots
+
+# Home-screen widget pictures for https://radar.gwcfc.net/ (Guta Forecasting Center), with no parsing server:
+# one job goes round for about five and a half hours, taking a screenshot of the site for every widget people's
+# phones ask for (widget.php keeps that list) and uploading it, signed. Fifteen minutes in, it asks for its own next
+# run, which waits (concurrency) and takes over the moment this one ends. The schedule is only a safety net that
+# starts the round again if that chain ever breaks; a run asked for while one is going just waits its turn.
+# Never on pull requests: code from a fork must not see the secret.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 */3 * * *"
+  push:
+    branches: [main]
+    paths: ["widgets.mjs", ".github/workflows/widgets.yml"]
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: widgets
+  cancel-in-progress: false
+
+jobs:
+  shoot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Screenshots
+        env:
+          GWCFC_UPLOAD_KEY: ${{ secrets.GWCFC_UPLOAD_KEY }}
+          CHROME_PATH: /usr/bin/google-chrome
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # The next run, asked for once this one has gone 15 minutes: a job that fails sooner (no secret yet,
+          # something broken) asks for none, so a fault cannot start runs without end.
+          ( sleep 900 && gh workflow run widgets.yml --repo "$REPO" --ref main && echo "asked for the next run" ) &
+          asker=$!
+          node widgets.mjs --minutes 330
+          status=$?
+          kill "$asker" 2>/dev/null || true
+          exit $status

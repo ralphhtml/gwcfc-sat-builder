@@ -1,0 +1,7 @@
+{
+  "name": "gwcfc-widget-builder",
+  "private": true,
+  "type": "module",
+  "description": "Widget screenshots for radar.gwcfc.net (Guta Forecasting Center), taken on GitHub's machines.",
+  "dependencies": { "puppeteer-core": "23.11.1" }
+}

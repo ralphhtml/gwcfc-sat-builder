@@ -24,3 +24,17 @@ full disks), Himawari (full disk, Japan and Target), the global mosaic and Meteo
 ## Start it by hand
 
 Actions > Satellite pictures > Run workflow.
+
+## Widget screenshots (no parsing server)
+
+`.github/workflows/widgets.yml` runs `widgets.mjs`: the home-screen widget pictures for radar.gwcfc.net. One job
+goes round for about five and a half hours and starts the next one itself (a schedule every three hours restarts
+it if that chain ever breaks).
+
+- The site's `widget.php` keeps the list of widgets people's phones ask for. The job asks for it, opens the public
+  site in Chrome for each widget that is due (every 10 minutes, a sounding every 25), takes the screenshot at the
+  widget's size and uploads it as WebP.
+- It uses the same `GWCFC_UPLOAD_KEY` secret. Asking for the list and every upload are signed; the site refuses
+  anything else, so nobody can read the list (it holds people's rounded widget places) or upload a picture.
+- `widgets.mjs` holds no secret and none of the app's code: it only drives a browser to the public site.
+- Try it without uploading: `npm ci && GWCFC_UPLOAD_KEY=... node widgets.mjs --once --dry` (pictures go to `out/`).
