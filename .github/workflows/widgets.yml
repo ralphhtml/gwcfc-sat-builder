@@ -2,17 +2,24 @@ name: Widget screenshots
 
 # Home-screen widget pictures for https://radar.gwcfc.net/ (Guta Forecasting Center), with no parsing server:
 # one job goes round for about five and a half hours, taking a screenshot of the site for every widget people's
-# phones ask for (widget.php keeps that list) and uploading it, signed. Fifteen minutes in, it asks for its own next
-# run, which waits (concurrency) and takes over the moment this one ends. The schedule is only a safety net that
-# starts the round again if that chain ever breaks; a run asked for while one is going just waits its turn.
+# phones ask for (widget.php keeps that list) and uploading it, signed. At the end it asks for the next run.
+#
+# Built to keep going with nobody watching:
+#   - A newer run always replaces the one going (cancel-in-progress). So a change to the code takes over at once
+#     instead of waiting hours behind the old job, and a run asked for by hand is never stuck in a queue.
+#   - The next run is asked for only as a job ends, after a normal round: a job that fails early (no secret yet,
+#     something broken) asks for none, so a fault cannot start runs without end.
+#   - The schedule (every six hours) starts the round again if the chain ever breaks.
+#   - GitHub switches a public repository's schedules off after 60 days without a commit. Every run switches this
+#     one back on, so it can never go quiet for good.
 # Never on pull requests: code from a fork must not see the secret.
 on:
   workflow_dispatch:
   schedule:
-    - cron: "41 */3 * * *"
+    - cron: "41 */6 * * *"
   push:
     branches: [main]
-    paths: ["widgets.mjs", ".github/workflows/widgets.yml"]
+    paths: ["widgets.mjs", "package.json", "package-lock.json", ".github/workflows/widgets.yml"]
 
 permissions:
   contents: read
@@ -20,7 +27,7 @@ permissions:
 
 concurrency:
   group: widgets
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   shoot:
@@ -33,6 +40,10 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Keep the schedule switched on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/widgets.yml/enable" >/dev/null && echo "schedule on" || echo "could not switch the schedule on (it may already be)"
       - name: Screenshots
         env:
           GWCFC_UPLOAD_KEY: ${{ secrets.GWCFC_UPLOAD_KEY }}
@@ -40,11 +51,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # The next run, asked for once this one has gone 15 minutes: a job that fails sooner (no secret yet,
-          # something broken) asks for none, so a fault cannot start runs without end.
-          ( sleep 900 && gh workflow run widgets.yml --repo "$REPO" --ref main && echo "asked for the next run" ) &
-          asker=$!
+          start=$(date +%s)
           node widgets.mjs --minutes 330
           status=$?
-          kill "$asker" 2>/dev/null || true
+          # A full round (more than an hour) that ended normally hands over to the next run.
+          if [ $status -eq 0 ] && [ $(( $(date +%s) - start )) -gt 3600 ]; then
+            gh workflow run widgets.yml --repo "$REPO" --ref main && echo "asked for the next run"
+          fi
           exit $status

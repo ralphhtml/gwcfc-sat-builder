@@ -136,9 +136,17 @@ const CHROME_CANDIDATES = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/u
 function makeBrowserRenderer(cfg) {
   let browser = null, lastUse = 0, reaper = null;
   const findChrome = () => cfg.chrome || process.env.CHROME_PATH || CHROME_CANDIDATES.find(p => existsSync(p)) || null;
+  // Three pictures are made at once, so the browser is started once even when all three ask for it together; a
+  // browser that died (out of memory, a crash) is started again by the next picture.
+  let launching = null;
   async function get() {
     lastUse = Date.now();
     if (browser && browser.connected !== false) return browser;
+    if (launching) return launching;
+    launching = launch();
+    try { return await launching; } finally { launching = null; }
+  }
+  async function launch() {
     let puppeteer;
     try { puppeteer = (await import('puppeteer-core')).default; }
     catch { throw new Error('widget pictures need puppeteer-core: run npm install in services/widget-shots'); }
@@ -259,6 +267,7 @@ async function upload(key, k, buf) {
 // -- Round and round -------------------------------------------------------------------------------------------------
 // A picture is made again once it is 10 minutes old (a sounding 25): about as often as a phone refreshes a widget.
 // The ones asked for most recently come first, so a widget someone just made shows up soonest.
+const AT_ONCE = Math.max(1, Math.min(4, Number(process.env.WIDGET_AT_ONCE) || 3));
 const dueAfter = req => (/kind=sounding/.test(req) ? 25 : 10) * 60;
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
@@ -277,18 +286,25 @@ async function main() {
       const now = Math.floor(Date.now() / 1000);
       const due = list.filter(w => now - (w.made || 0) >= dueAfter(w.req)).sort((a, b) => (a.made ? 1 : 0) - (b.made ? 1 : 0) || b.asked - a.asked);
       if (due.length) log(`${list.length} widgets, ${due.length} due`);
-      for (const w of due) {
-        if (Date.now() > until) break;
-        const req = parseRequest('?' + w.req);
-        if (req.error) { log('skipped', w.key, req.error); continue; }
-        const t0 = Date.now();
-        try {
-          const buf = await render(req);
-          if (dry) { mkdirSync('out', { recursive: true }); writeFileSync(`out/${w.key}.webp`, buf); }
-          else await upload(key, w.key, buf);
-          made++; log('made', w.key, req.kind, req.size, ((Date.now() - t0) / 1000).toFixed(0) + 's', buf.length + ' bytes');
-        } catch (e) { failed++; log('failed', w.key, req.kind, String(e.message || e).slice(0, 160)); }
-      }
+      // AT_ONCE pages at a time: most of a picture's time is the page waiting for its data, so three side by side
+      // make three times as many pictures on GitHub's four cores, and a hundred widgets still come round every
+      // ten minutes or so.
+      const queue = due.slice();
+      const one = async () => {
+        for (let w = queue.shift(); w; w = queue.shift()) {
+          if (Date.now() > until) return;
+          const req = parseRequest('?' + w.req);
+          if (req.error) { log('skipped', w.key, req.error); continue; }
+          const t0 = Date.now();
+          try {
+            const buf = await render(req);
+            if (dry) { mkdirSync('out', { recursive: true }); writeFileSync(`out/${w.key}.webp`, buf); }
+            else await upload(key, w.key, buf);
+            made++; log('made', w.key, req.kind, req.size, ((Date.now() - t0) / 1000).toFixed(0) + 's', buf.length + ' bytes');
+          } catch (e) { failed++; log('failed', w.key, req.kind, String(e.message || e).slice(0, 160)); }
+        }
+      };
+      await Promise.all(Array.from({ length: AT_ONCE }, one));
       if (once) break;
       if (!due.length) await new Promise(r => setTimeout(r, 30000));
     } while (Date.now() < until);
