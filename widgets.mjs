@@ -26,11 +26,13 @@ const KINDS = ['sounding', 'forecast', 'map', 'view', 'velozcast'];
 // only in plain characters, so nothing but a view of this site can reach the browser.
 const VIEW_KEYS = ['lat', 'lon', 'z', 'basemap', 'layers', 'overlays', 'worldradar', 'product', 'prsite', 'satproduct', 'satregion',
   'model', 'modelvar', 'waves', 'air', 'temperature', 'pressure', 'wind', 'spcday', 'spchaz', 'wpcday', 'fwday', 'cpctype', 'menu',
-  'tilt', 'prtilt', 'at', 'satat', 'loop', 'speed', 'rm', 'rmregion', 'rmfield'];
+  'tilt', 'prtilt', 'at', 'satat', 'loop', 'speed', 'rm', 'rmregion', 'rmfield', 'globe', 'wpanel', 'scene', 'pitch', 'bearing'];
 const VIEW_VAL = /^[A-Za-z0-9_.,:>|+\- ]{1,300}$/;
+// A widget's scene (everything on the map, right-click actions included): base64url of its JSON.
+const SCENE_VAL = /^[A-Za-z0-9_-]{1,3400}$/;
 function parseView(raw) {
   const src = new URLSearchParams(String(raw || '')), out = new URLSearchParams();
-  for (const k of VIEW_KEYS) { const v = src.get(k); if (v != null && VIEW_VAL.test(v)) out.set(k, v); }
+  for (const k of VIEW_KEYS) { const v = src.get(k); if (v != null && (k === 'scene' ? SCENE_VAL : VIEW_VAL).test(v)) out.set(k, v); }
   return out.toString();
 }
 const WORD = /^[a-z0-9][a-z0-9_-]{0,40}$/i, LIST = /^[a-z0-9][a-z0-9_,-]{0,200}$/i;
@@ -47,6 +49,8 @@ function parseRequest(search) {
   const out = { kind, lat: round(lat), lon: round(lon), size };
   const name = String(p.get('name') || '').replace(/[^\p{L}\p{N} ,.'-]/gu, '').trim().slice(0, 40);
   if (name) out.name = name;
+  // The widget maker's look (map style, colour tables, labels...), kept on the site: see lookFor.
+  if (/^[0-9a-f]{24}$/.test(String(p.get('look') || ''))) out.look = p.get('look');
   const tz = String(p.get('tz') || '');
   if (/^[A-Za-z]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(tz)) out.tz = tz;
   if (kind === 'forecast') out.part = ['today', 'hours', 'week'].includes(p.get('part')) ? p.get('part') : 'today';
@@ -169,13 +173,24 @@ function makeBrowserRenderer(cfg) {
     const [w, h] = SIZES[req.size];
     const page = await b.newPage();
     if (req.tz) await page.emulateTimezone(req.tz).catch(() => {});
+    // The maker's look: its settings answered to the app in place of this browser's own, for this page only (the
+    // pages made side by side share one browser, so nothing is written to its storage).
+    const look = req.look ? await lookFor(req.look) : null;
+    if (look) await page.evaluateOnNewDocument(keys => {
+      const own = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (k) { return this === window.localStorage && Object.prototype.hasOwnProperty.call(keys, k) ? keys[k] : own.call(this, k); };
+    }, look);
     try {
       if (req.kind === 'view') {
         // Any exact view, at half the widget's size and twice as sharp, so its words come out the size the app
         // shows them on a phone. A loop is filmed frame by frame.
-        await page.setViewport({ width: Math.round(w / 2), height: Math.round(h / 2), deviceScaleFactor: 2 });
-        await page.goto(siteUrl(req, cfg.site), { waitUntil: 'domcontentloaded', timeout: 45000 });
-        await page.waitForFunction(() => document.body.dataset.shotReady === '1', { timeout: 60000 }).catch(() => {});
+        // A panel widget (a sounding, a meteogram, a 3D view...) is laid out at a computer's size, so the panel fits
+        // as it does on a big screen, then shrunk to the widget (the header drawn bigger by the same amount, &wz=).
+        const panel = /(^|&)wpanel=1(&|$)/.test(req.q);
+        const W = panel ? Math.max(1000, Math.round(800 * w / h)) : Math.round(w / 2), H = panel ? Math.round(W * h / w) : Math.round(h / 2);
+        await page.setViewport({ width: W, height: H, deviceScaleFactor: w / W });
+        await page.goto(siteUrl(req, cfg.site) + (panel ? '&wz=' + (W / (w / 2)).toFixed(2) : ''), { waitUntil: 'domcontentloaded', timeout: 45000 });
+        await page.waitForFunction(() => document.body.dataset.shotReady === '1', { timeout: 90000 }).catch(() => {});
         // Model charts are drawn in the page from NOAA's files: they get longer to settle.
         await page.waitForNetworkIdle({ idleTime: /(^|&)rm=/.test(req.q) ? 3000 : 1500, timeout: /(^|&)rm=/.test(req.q) ? 45000 : 20000 }).catch(() => {});
         return Buffer.from(await page.screenshot({ type: 'webp', quality: 84 }));
@@ -231,6 +246,13 @@ function makeBrowserRenderer(cfg) {
 
 // A loop, filmed: every frame the play bar has (up to 30), each photographed once it has drawn, made into an
 // animated picture. Its FIRST frame is the newest, because a home screen that cannot animate shows only the first
+
+// A look, fetched once and kept for the job (they never change: their name is a hash of them).
+const _looks = new Map();
+async function lookFor(id) {
+  if (!_looks.has(id)) _looks.set(id, fetch(ENDPOINT + '?look=' + id).then(r => r.ok ? r.json() : null).then(j => (j && j.keys && typeof j.keys === 'object' ? j.keys : null)).catch(() => null));
+  return _looks.get(id);
+}
 
 // -- Signed talk with the site ------------------------------------------------------------------------------------------
 // The builders' private Ed25519 key (PEM). The site holds only the public half.
