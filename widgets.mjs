@@ -26,7 +26,7 @@ const KINDS = ['sounding', 'forecast', 'map', 'view', 'velozcast'];
 // only in plain characters, so nothing but a view of this site can reach the browser.
 const VIEW_KEYS = ['lat', 'lon', 'z', 'basemap', 'layers', 'overlays', 'worldradar', 'product', 'prsite', 'satproduct', 'satregion',
   'model', 'modelvar', 'waves', 'air', 'temperature', 'pressure', 'wind', 'spcday', 'spchaz', 'wpcday', 'fwday', 'cpctype', 'menu',
-  'tilt', 'prtilt', 'at', 'satat', 'loop', 'speed'];
+  'tilt', 'prtilt', 'at', 'satat', 'loop', 'speed', 'rm', 'rmregion', 'rmfield'];
 const VIEW_VAL = /^[A-Za-z0-9_.,:>|+\- ]{1,300}$/;
 function parseView(raw) {
   const src = new URLSearchParams(String(raw || '')), out = new URLSearchParams();
@@ -74,6 +74,9 @@ function siteUrl(req, site) {
     const v = new URLSearchParams(req.q);
     if (!v.has('lat')) { v.set('lat', req.lat.toFixed(4)); v.set('lon', req.lon.toFixed(4)); }
     v.forEach((val, k) => q.set(k, val));
+    // A model is drawn by the app's own model reader (assets/model_direct.js in the site's service worker, reading
+    // NOAA's open data, beside the model builder's runs on Hugging Face), not the old parsing server.
+    if (v.get('rm') || v.get('model') || /(^|,)models(,|$)/.test(v.get('layers') || '')) q.set('direct', '1');
   }
   else { q.set('z', String(req.z)); for (const k of ['product', 'satproduct', 'model', 'modelvar', 'basemap', 'layers', 'overlays']) if (req[k]) q.set(k, req[k]); }
   // A map or a loop is a widget: the app puts the GWCFC widget header over it (the title, and the time of the
@@ -142,6 +145,14 @@ function makeBrowserRenderer(cfg) {
     const chrome = findChrome();
     if (!chrome) throw new Error('no Chromium found: install one, or set CHROME_PATH');
     browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', ...(cfg.chromeArgs || [])] });
+    // The site's service worker, installed once for this browser: the app's model reader lives in it, and it only
+    // answers pages it controls, which a fresh browser's first page never is. Every page opened after this one is.
+    try {
+      const warm = await browser.newPage();
+      await warm.goto(cfg.site, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      await warm.evaluate(() => new Promise(res => { if (!navigator.serviceWorker) return res(); navigator.serviceWorker.ready.then(res, res); setTimeout(res, 40000); }));
+      await warm.close();
+    } catch (e) { console.log('service worker warm-up:', String(e.message || e).slice(0, 100)); }
     if (!reaper) { reaper = setInterval(() => { if (browser && Date.now() - lastUse > cfg.idleMs) { browser.close().catch(() => {}); browser = null; } }, 30000); reaper.unref(); }
     return browser;
   }
@@ -157,7 +168,8 @@ function makeBrowserRenderer(cfg) {
         await page.setViewport({ width: Math.round(w / 2), height: Math.round(h / 2), deviceScaleFactor: 2 });
         await page.goto(siteUrl(req, cfg.site), { waitUntil: 'domcontentloaded', timeout: 45000 });
         await page.waitForFunction(() => document.body.dataset.shotReady === '1', { timeout: 60000 }).catch(() => {});
-        await page.waitForNetworkIdle({ idleTime: 1500, timeout: 20000 }).catch(() => {});
+        // Model charts are drawn in the page from NOAA's files: they get longer to settle.
+        await page.waitForNetworkIdle({ idleTime: /(^|&)rm=/.test(req.q) ? 3000 : 1500, timeout: /(^|&)rm=/.test(req.q) ? 45000 : 20000 }).catch(() => {});
         return Buffer.from(await page.screenshot({ type: 'webp', quality: 84 }));
       }
       if (req.kind === 'velozcast') {
