@@ -28,8 +28,11 @@ Actions > Satellite pictures > Run workflow.
 ## Widget screenshots (no parsing server)
 
 `.github/workflows/widgets.yml` runs `widgets.mjs`: the home-screen widget pictures for radar.gwcfc.net. One job
-goes round for about five and a half hours and starts the next one itself (a schedule every three hours restarts
-it if that chain ever breaks).
+goes round for about five and a half hours, three pictures at a time, and asks for the next run as it ends. A newer
+run always replaces the one going, so new code takes over at once. A schedule every six hours restarts the round if
+the chain ever breaks, and every run switches that schedule back on (GitHub turns a public repository's schedules
+off after 60 days without a commit). Is it working? https://radar.gwcfc.net/widget.php?status=1 shows when it last
+read the list and uploaded a picture.
 
 - The site's `widget.php` keeps the list of widgets people's phones ask for. The job asks for it, opens the public
   site in Chrome for each widget that is due (every 10 minutes, a sounding every 25), takes the screenshot at the
