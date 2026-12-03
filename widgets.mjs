@@ -88,6 +88,16 @@ function siteUrl(req, site) {
   if (req.kind === 'view' || req.kind === 'map') { q.set('widget', '1'); if (req.name) q.set('wname', req.name); }
   return site + '?' + q.toString();
 }
+// The scene's first right-click action, when it is one whose panel is a single picture that fills the widget.
+function fullView(q) {
+  const m = /(?:^|&)scene=([A-Za-z0-9_-]+)/.exec(q || '');
+  if (!m) return false;
+  try {
+    const sc = JSON.parse(Buffer.from(m[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+    const a = Array.isArray(sc.actions) && sc.actions[0];
+    return !sc.g3d && !!a && ['r3d', 's3d', 'm3d', 'xsection'].includes(a.kind);
+  } catch (e) { return false; }
+}
 function layoutFor(req) {
   const S = req.size, snd = x => '#snd-panel ' + x, fc = x => '#forecast-panel ' + x;
   if (req.kind === 'velozcast') {
@@ -194,21 +204,27 @@ function makeBrowserRenderer(cfg) {
         // shows them on a phone. A loop is filmed frame by frame.
         // A panel widget (a sounding, a meteogram, a 3D view...) is laid out at a computer's size, so the panel fits
         // as it does on a big screen, then shrunk to the widget (the header drawn bigger by the same amount, &wz=).
-        const panel = /(^|&)wpanel=1(&|$)/.test(req.q);
+        // A 3D view or a cross section fills the whole widget whatever size the page is, so it is laid out at the
+        // phone's size like a map (its labels then come out big enough to read), not at a computer's.
+        const panel = /(^|&)wpanel=1(&|$)/.test(req.q) && !fullView(req.q);
         const W = panel ? Math.max(1000, Math.round(800 * w / h)) : Math.round(w / 2), H = panel ? Math.round(W * h / w) : Math.round(h / 2);
         await page.setViewport({ width: W, height: H, deviceScaleFactor: w / W });
         await page.goto(siteUrl(req, cfg.site) + (panel ? '&wz=' + (W / (w / 2)).toFixed(2) : ''), { waitUntil: 'domcontentloaded', timeout: 45000 });
-        await page.waitForFunction(() => document.body.dataset.shotReady === '1', { timeout: panel ? 150000 : 90000 }).catch(() => {});
+        await page.waitForFunction(() => document.body.dataset.shotReady === '1', { timeout: /(^|&)wpanel=1(&|$)/.test(req.q) ? 150000 : 90000 }).catch(() => {});
         // Model charts are drawn in the page from NOAA's files: they get longer to settle.
         await page.waitForNetworkIdle({ idleTime: /(^|&)rm=/.test(req.q) ? 3000 : 1500, timeout: /(^|&)rm=/.test(req.q) ? 45000 : 20000 }).catch(() => {});
         if (panel) await page.evaluate(() => window._wgRefill && window._wgRefill()).catch(() => {});
+        // A model is drawn once its colour bar is up (on a busy machine that can take a while): without it the picture
+        // would be a bare map, so it counts as a failed picture and the last good one is kept.
+        const model = /(^|&)rm=/.test(req.q) && !/(^|&)wpanel=1/.test(req.q);
+        if (model) await page.waitForFunction(() => { const k = document.getElementById('cscale'); return !!(k && k.classList.contains('shot-keep') && k.offsetHeight); }, { timeout: 45000 }).catch(() => {});
         const out = Buffer.from(await page.screenshot({ type: 'webp', quality: 84 }));
-        out.bad = await page.evaluate(() => document.body.dataset.shotBad === '1').catch(() => false);
+        out.bad = await page.evaluate(m => document.body.dataset.shotBad === '1'
+          || (m && !(document.getElementById('cscale') && document.getElementById('cscale').offsetHeight)), model).catch(() => false);
         return out;
       }
-      // The medium sounding keeps the layout made for it below (the chart beside its four numbers), which fills a wide
-      // widget better than the panel can: the panel's chart takes its height from a tall layout.
-      if ((req.kind === 'sounding' && req.size !== 'medium') || req.kind === 'forecast' || req.kind === 'velozcast') {
+      // A wide widget's Sounding is laid out by the app itself: the chart on the left, its four numbers on the right.
+      if (req.kind === 'sounding' || req.kind === 'forecast' || req.kind === 'velozcast') {
         // The app's own panel, made the widget's exact shape (the page lays it out at a computer's size, the panel takes
         // the whole space under the GWCFC header, its parts flowing into columns on a wide widget), then shrunk to the
         // widget. It fills the widget with nothing cut and no empty bands. A forecast widget shows its own part.
@@ -242,8 +258,9 @@ function makeBrowserRenderer(cfg) {
         return Buffer.from(await page.screenshot({ type: 'webp', quality: 86 }));
       }
       if (req.kind === 'map') {
-        // The map is photographed at the widget's own shape, once its layers have stopped loading.
-        await page.setViewport({ width: w, height: h, deviceScaleFactor: 1 });
+        // The map is photographed at the widget's own shape, once its layers have stopped loading: at half the size
+        // and twice as sharp, like every other map widget, so its header and city names are the same size.
+        await page.setViewport({ width: Math.round(w / 2), height: Math.round(h / 2), deviceScaleFactor: 2 });
         await page.goto(siteUrl(req, cfg.site), { waitUntil: 'domcontentloaded', timeout: 45000 });
         await page.waitForFunction(() => document.body.dataset.shotReady === '1', { timeout: 50000 }).catch(() => {});
         await page.waitForNetworkIdle({ idleTime: 1500, timeout: 15000 }).catch(() => {});
