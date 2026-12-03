@@ -274,10 +274,14 @@ function makeBrowserRenderer(cfg) {
 // A loop, filmed: every frame the play bar has (up to 30), each photographed once it has drawn, made into an
 // animated picture. Its FIRST frame is the newest, because a home screen that cannot animate shows only the first
 
+// Every request to the site has a time limit: one that never answers (a stalled connection) used to hold the
+// whole job, so no widget was made again until the job ran out hours later.
+const fetchT = (url, opts = {}, ms = 30000) => fetch(url, { ...opts, signal: AbortSignal.timeout(ms) });
+
 // A look, fetched once and kept for the job (they never change: their name is a hash of them).
 const _looks = new Map();
 async function lookFor(id) {
-  if (!_looks.has(id)) _looks.set(id, fetch(ENDPOINT + '?look=' + id).then(r => r.ok ? r.json() : null).then(j => (j && j.keys && typeof j.keys === 'object' ? j.keys : null)).catch(() => null));
+  if (!_looks.has(id)) _looks.set(id, fetchT(ENDPOINT + '?look=' + id).then(r => r.ok ? r.json() : null).then(j => (j && j.keys && typeof j.keys === 'object' ? j.keys : null)).catch(() => null));
   return _looks.get(id);
 }
 
@@ -295,7 +299,7 @@ function signedHeaders(key, what) {
   return { 'X-GWCFC-Ts': ts, 'X-GWCFC-Sig': sig, 'User-Agent': 'gwcfc-widget-builder' };
 }
 async function wanted(key) {
-  const r = await fetch(ENDPOINT + '?wanted=1', { headers: signedHeaders(key, 'wanted') });
+  const r = await fetchT(ENDPOINT + '?wanted=1', { headers: signedHeaders(key, 'wanted') });
   if (!r.ok) throw new Error('the list: HTTP ' + r.status + ' ' + (await r.text()).slice(0, 120));
   return (await r.json()).widgets || [];
 }
@@ -303,7 +307,7 @@ async function upload(key, k, buf) {
   const sha = createHash('sha256').update(buf).digest('hex');
   for (let n = 0; n < 3; n++) {
     try {
-      const r = await fetch(ENDPOINT + '?put=' + k, { method: 'POST', body: buf, headers: { ...signedHeaders(key, 'put\n' + k + '\n' + sha), 'Content-Type': 'application/octet-stream' } });
+      const r = await fetchT(ENDPOINT + '?put=' + k, { method: 'POST', body: buf, headers: { ...signedHeaders(key, 'put\n' + k + '\n' + sha), 'Content-Type': 'application/octet-stream' } });
       if (r.ok) return true;
       const t = (await r.text()).slice(0, 120);
       if ([400, 403, 409, 413].includes(r.status)) throw new Error('HTTP ' + r.status + ' ' + t);
@@ -341,7 +345,7 @@ async function main() {
   try {
     do {
       let list = [];
-      try { list = key ? await wanted(key) : []; } catch (e) { log('could not read the list:', e.message); }
+      try { list = key ? await wanted(key) : []; } catch (e) { log('could not read the list:', e.message); await new Promise(r => setTimeout(r, 20000)); }
       const now = Math.floor(Date.now() / 1000);
       const due = list.filter(w => now - (w.made || 0) >= dueAfter(w.req)).sort((a, b) => (a.made ? 1 : 0) - (b.made ? 1 : 0) || b.asked - a.asked);
       if (due.length) log(`${list.length} widgets, ${due.length} due`);
