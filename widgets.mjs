@@ -202,7 +202,9 @@ function makeBrowserRenderer(cfg) {
         // Model charts are drawn in the page from NOAA's files: they get longer to settle.
         await page.waitForNetworkIdle({ idleTime: /(^|&)rm=/.test(req.q) ? 3000 : 1500, timeout: /(^|&)rm=/.test(req.q) ? 45000 : 20000 }).catch(() => {});
         if (panel) await page.evaluate(() => window._wgRefill && window._wgRefill()).catch(() => {});
-        return Buffer.from(await page.screenshot({ type: 'webp', quality: 84 }));
+        const out = Buffer.from(await page.screenshot({ type: 'webp', quality: 84 }));
+        out.bad = await page.evaluate(() => document.body.dataset.shotBad === '1').catch(() => false);
+        return out;
       }
       // The medium sounding keeps the layout made for it below (the chart beside its four numbers), which fills a wide
       // widget better than the panel can: the panel's chart takes its height from a tall layout.
@@ -220,7 +222,9 @@ function makeBrowserRenderer(cfg) {
         await page.waitForNetworkIdle({ idleTime: 1500, timeout: 15000 }).catch(() => {});
         // Fitted once more now everything has come in (a busy machine can bring a panel's data late).
         await page.evaluate(() => window._wgRefill && window._wgRefill()).catch(() => {});
-        return Buffer.from(await page.screenshot({ type: 'webp', quality: 86 }));
+        const out = Buffer.from(await page.screenshot({ type: 'webp', quality: 86 }));
+        out.bad = await page.evaluate(() => document.body.dataset.shotBad === '1').catch(() => false);
+        return out;
       }
       if (req.kind === 'velozcast') {
         // The whole Velozcast panel, fitted into the widget.
@@ -334,6 +338,9 @@ async function oneHeavy(fn) {
 const dueAfter = req => (/kind=sounding/.test(req) ? 25 : 10) * 60;
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
+// A widget whose last try showed a "could not load" message waits 10 minutes before the next try, so a weather
+// service that turned it away is not asked again and again.
+const retryAt = new Map();
 async function main() {
   const args = process.argv.slice(2), opt = k => args.includes('--' + k);
   const minutes = Number(args[args.indexOf('--minutes') + 1]) || 330, until = Date.now() + minutes * 60000;
@@ -347,7 +354,7 @@ async function main() {
       let list = [];
       try { list = key ? await wanted(key) : []; } catch (e) { log('could not read the list:', e.message); await new Promise(r => setTimeout(r, 20000)); }
       const now = Math.floor(Date.now() / 1000);
-      const due = list.filter(w => now - (w.made || 0) >= dueAfter(w.req)).sort((a, b) => (a.made ? 1 : 0) - (b.made ? 1 : 0) || b.asked - a.asked);
+      const due = list.filter(w => now - (w.made || 0) >= dueAfter(w.req) && !((retryAt.get(w.key) || 0) > Date.now())).sort((a, b) => (a.made ? 1 : 0) - (b.made ? 1 : 0) || b.asked - a.asked);
       if (due.length) log(`${list.length} widgets, ${due.length} due`);
       // AT_ONCE pages at a time: most of a picture's time is the page waiting for its data, so three side by side
       // make three times as many pictures on GitHub's four cores, and a hundred widgets still come round every
@@ -361,6 +368,9 @@ async function main() {
           const t0 = Date.now();
           try {
             const buf = isHeavy(req) ? await oneHeavy(() => render(req)) : await render(req);
+            // The page showed one of the app's "could not load" messages (a weather service turned it away for a
+            // moment): the widget keeps its last good picture, and this one is tried again next round.
+            if (buf.bad && w.made) { retryAt.set(w.key, Date.now() + 10 * 60000); log('kept the last good picture', w.key, req.kind); continue; }
             if (dry) { mkdirSync('out', { recursive: true }); writeFileSync(`out/${w.key}.webp`, buf); }
             else await upload(key, w.key, buf);
             made++; log('made', w.key, req.kind, req.size, ((Date.now() - t0) / 1000).toFixed(0) + 's', buf.length + ' bytes');
