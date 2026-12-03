@@ -142,15 +142,19 @@ function makeBrowserRenderer(cfg) {
   const findChrome = () => cfg.chrome || process.env.CHROME_PATH || CHROME_CANDIDATES.find(p => existsSync(p)) || null;
   // Three pictures are made at once, so the browser is started once even when all three ask for it together; a
   // browser that died (out of memory, a crash) is started again by the next picture.
-  let launching = null;
+  let launching = null, launchedAt = 0, inflight = 0;
   async function get() {
     lastUse = Date.now();
+    // A fresh browser every 20 minutes, between pictures: the site's service worker keeps the app's code it first
+    // fetched, so a browser kept for hours went on photographing the site as it was hours before a change.
+    if (browser && inflight <= 1 && Date.now() - launchedAt > 20 * 60000) { const old = browser; browser = null; await old.close().catch(() => {}); }
     if (browser && browser.connected !== false) return browser;
     if (launching) return launching;
     launching = launch();
     try { return await launching; } finally { launching = null; }
   }
   async function launch() {
+    launchedAt = Date.now();
     let puppeteer;
     try { puppeteer = (await import('puppeteer-core')).default; }
     catch { throw new Error('widget pictures need puppeteer-core: run npm install in services/widget-shots'); }
@@ -169,7 +173,11 @@ function makeBrowserRenderer(cfg) {
     return browser;
   }
   async function render(req) {
-    const b = await get();
+    // Counted before the browser is asked for, so it is never swapped while another picture is being made with it.
+    inflight++;
+    try { const b = await get(); return await renderOn(b, req); } finally { inflight--; }
+  }
+  async function renderOn(b, req) {
     const [w, h] = SIZES[req.size];
     const page = await b.newPage();
     if (req.tz) await page.emulateTimezone(req.tz).catch(() => {});
