@@ -190,10 +190,29 @@ function makeBrowserRenderer(cfg) {
         const W = panel ? Math.max(1000, Math.round(800 * w / h)) : Math.round(w / 2), H = panel ? Math.round(W * h / w) : Math.round(h / 2);
         await page.setViewport({ width: W, height: H, deviceScaleFactor: w / W });
         await page.goto(siteUrl(req, cfg.site) + (panel ? '&wz=' + (W / (w / 2)).toFixed(2) : ''), { waitUntil: 'domcontentloaded', timeout: 45000 });
-        await page.waitForFunction(() => document.body.dataset.shotReady === '1', { timeout: 90000 }).catch(() => {});
+        await page.waitForFunction(() => document.body.dataset.shotReady === '1', { timeout: panel ? 150000 : 90000 }).catch(() => {});
         // Model charts are drawn in the page from NOAA's files: they get longer to settle.
         await page.waitForNetworkIdle({ idleTime: /(^|&)rm=/.test(req.q) ? 3000 : 1500, timeout: /(^|&)rm=/.test(req.q) ? 45000 : 20000 }).catch(() => {});
+        if (panel) await page.evaluate(() => window._wgRefill && window._wgRefill()).catch(() => {});
         return Buffer.from(await page.screenshot({ type: 'webp', quality: 84 }));
+      }
+      // The medium sounding keeps the layout made for it below (the chart beside its four numbers), which fills a wide
+      // widget better than the panel can: the panel's chart takes its height from a tall layout.
+      if ((req.kind === 'sounding' && req.size !== 'medium') || req.kind === 'forecast' || req.kind === 'velozcast') {
+        // The app's own panel, made the widget's exact shape (the page lays it out at a computer's size, the panel takes
+        // the whole space under the GWCFC header, its parts flowing into columns on a wide widget), then shrunk to the
+        // widget. It fills the widget with nothing cut and no empty bands. A forecast widget shows its own part.
+        const W = Math.max(1000, Math.round(800 * w / h)), H = Math.round(W * h / w);
+        await page.setViewport({ width: W, height: H, deviceScaleFactor: w / W });
+        const title = req.name || (req.kind === 'sounding' ? 'Sounding' : req.kind === 'velozcast' ? 'Velozcast'
+          : req.part === 'week' ? 'The next 7 days' : req.part === 'hours' ? 'The next 48 hours' : 'Forecast');
+        const extra = '&widget=1&wpanel=1&wz=' + (W / (w / 2)).toFixed(2) + (req.kind === 'forecast' ? '&wpart=' + req.part : req.kind === 'velozcast' ? '&wpart=vz' + req.size : '') + '&wname=' + encodeURIComponent(title);
+        await page.goto(siteUrl(req, cfg.site) + extra, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        await page.waitForFunction(() => document.body.dataset.shotReady === '1', { timeout: 150000 }).catch(() => {});
+        await page.waitForNetworkIdle({ idleTime: 1500, timeout: 15000 }).catch(() => {});
+        // Fitted once more now everything has come in (a busy machine can bring a panel's data late).
+        await page.evaluate(() => window._wgRefill && window._wgRefill()).catch(() => {});
+        return Buffer.from(await page.screenshot({ type: 'webp', quality: 86 }));
       }
       if (req.kind === 'velozcast') {
         // The whole Velozcast panel, fitted into the widget.
@@ -290,6 +309,16 @@ async function upload(key, k, buf) {
 // A picture is made again once it is 10 minutes old (a sounding 25): about as often as a phone refreshes a widget.
 // The ones asked for most recently come first, so a widget someone just made shows up soonest.
 const AT_ONCE = Math.max(1, Math.min(4, Number(process.env.WIDGET_AT_ONCE) || 3));
+// The heavy pictures (a panel laid out at a computer's size, a scene with right-click actions, a 3D view) are made
+// one at a time: three side by side starve each other of the machine, their data comes in late and the panel misses
+// its picture. The plain map pictures still go side by side with them.
+const isHeavy = req => ['sounding', 'forecast', 'velozcast'].includes(req.kind) || (req.kind === 'view' && /(^|&)(scene|wpanel)=/.test(req.q || ''));
+let _heavy = Promise.resolve();
+async function oneHeavy(fn) {
+  const before = _heavy; let done; _heavy = new Promise(r => { done = r; });
+  await before;
+  try { return await fn(); } finally { done(); }
+}
 const dueAfter = req => (/kind=sounding/.test(req) ? 25 : 10) * 60;
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
@@ -319,7 +348,7 @@ async function main() {
           if (req.error) { log('skipped', w.key, req.error); continue; }
           const t0 = Date.now();
           try {
-            const buf = await render(req);
+            const buf = isHeavy(req) ? await oneHeavy(() => render(req)) : await render(req);
             if (dry) { mkdirSync('out', { recursive: true }); writeFileSync(`out/${w.key}.webp`, buf); }
             else await upload(key, w.key, buf);
             made++; log('made', w.key, req.kind, req.size, ((Date.now() - t0) / 1000).toFixed(0) + 's', buf.length + ' bytes');
