@@ -205,6 +205,60 @@ def upload(base, key_path, root, job, rels, sent, state, dry):
     return total
 
 
+def build_tiles(base, key_path, root, done, dry, per_pass=4):
+    """Satellite tiles (Dec 10, 2026): the colour products a phone cannot draw sharp itself, drawn here once per scan
+    for the whole sector at the scan's own detail and uploaded (tiles/base under the satellite folder). The server
+    cuts the map tiles from them (sat_tiles.py); this is the heavy part, kept off the server. Newest scans first, a
+    few a pass, so a new scan is out within a pass or two and the loop's older scans fill in behind it."""
+    try:
+        import sat_tiles as T
+        import sat_products as SPR
+    except Exception as e:                              # noqa: BLE001  (an older pipeline.bin without the tile code)
+        log(f"tiles: not in this pipeline ({e.__class__.__name__})")
+        return 0
+    out = os.path.join(root, "tiles", "base")
+    now_ms = int(time.time() * 1000)
+    todo = []
+    for post, sector in T.BUILD_SECTORS:
+        for pid in T.BUILD_PRODUCTS:
+            try:
+                got = SPR.frames(post, pid, sector, now_ms, 12)
+            except Exception:                           # noqa: BLE001
+                got = None
+            for f in reversed((got or {}).get("frames") or []):
+                k = (got["bucket"], f["key"], pid, sector)
+                if k not in done:
+                    todo.append((f.get("t") or 0, k))
+    todo.sort(key=lambda x: -x[0])
+    n = 0
+    for _t, (bucket, key, pid, sector) in todo[:per_pass]:
+        try:
+            rgba, geo = T.draw(bucket, key, pid, sector)
+            files = T.write_upload(rgba, geo, out_dir=out)
+            del rgba
+            if not dry:
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w") as tf:
+                    for fp in files:
+                        tf.add(fp, arcname="tiles/base/" + os.path.basename(fp), recursive=False)
+                run = time.strftime("%Y%m%d_%H", time.gmtime())
+                post(base, key_path, run, "part", 0, buf.getvalue())
+                post(base, key_path, run, "commit", 1, json.dumps({"job": "sat-tiles"}).encode())
+            for fp in files:
+                try:
+                    os.remove(fp)
+                except OSError:
+                    pass
+            done.add((bucket, key, pid, sector))
+            n += 1
+        except Exception as e:                          # noqa: BLE001
+            log(f"tiles {pid}/{sector}: {e.__class__.__name__}: {str(e)[:120] if 'http' not in str(e).lower() else ''}")
+            done.add((bucket, key, pid, sector))        # not tried again every pass
+    if len(done) > 4000:
+        done.clear()
+    return n
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--group", required=True, choices=sorted(GROUPS))
@@ -239,8 +293,17 @@ def main(argv=None):
     state = {x: {} for x in range(len(items))}
     end = time.time() + a.loop * 60
     n_pass = 0
+    tiles_done = set()
     while True:
         t0 = time.time()
+        # The CONUS job also draws the colour products' tile pictures (see build_tiles).
+        if a.group == "conus":
+            try:
+                nt = build_tiles(base, key_path, root, tiles_done, a.dry)
+                if nt:
+                    log(f"tiles: drew and sent {nt}")
+            except Exception as e:                      # noqa: BLE001
+                log(f"tiles: {e.__class__.__name__}")
         for i, (sat_key, sector) in enumerate(items):
             try:
                 if sat_key == "global":
