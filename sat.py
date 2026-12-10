@@ -39,6 +39,9 @@ GROUPS = {
     "world":    (120, [("himawari", "fulldisk"), ("global", None), ("eumetsat", None)]),
     # The colour products' tile pictures (see build_tiles), a job of their own so neither waits on the other.
     "tiles":    (60, []),
+    # The full disks packed whole for the page's graphics card (sat_scanpack in the site's code): GOES-East and West,
+    # Himawari and GK2A, each band's newest scan as one small file, kept six hours on the server.
+    "scans":    (60, []),
 }
 
 # The builder keeps only the last couple of hours on its own disk: the server holds the archive.
@@ -85,14 +88,14 @@ def sign(msg, key_path):
         os.unlink(mp)
 
 
-def post(base, key_path, run, kind, part, body, tries=5):
+def post(base, key_path, run, kind, part, body, tries=5, region="satellite"):
     import requests
     last = ""
     for n in range(tries):
         sha = hashlib.sha256(body).hexdigest()
         ts = str(int(time.time()))
-        msg = "\n".join(["gwcfc-upload-v1", "tree", "satellite", run, kind, str(part), sha, ts]).encode()
-        headers = {"X-GWCFC-Model": "tree", "X-GWCFC-Region": "satellite", "X-GWCFC-Run": run, "X-GWCFC-Kind": kind,
+        msg = "\n".join(["gwcfc-upload-v1", "tree", region, run, kind, str(part), sha, ts]).encode()
+        headers = {"X-GWCFC-Model": "tree", "X-GWCFC-Region": region, "X-GWCFC-Run": run, "X-GWCFC-Kind": kind,
                    "X-GWCFC-Part": str(part), "X-GWCFC-Sha256": sha, "X-GWCFC-Ts": ts,
                    "X-GWCFC-Sig": base64.b64encode(sign(msg, key_path)).decode(),
                    "Content-Type": "application/octet-stream", "User-Agent": "gwcfc-sat-builder"}
@@ -207,6 +210,57 @@ def upload(base, key_path, root, job, rels, sent, state, dry):
     return total
 
 
+def send_scans(base, key_path, root, sent, dry):
+    """The packed full disks not sent yet, with each satellite's index, into the server's satscan folder (frames
+    there are named for their time, so the commit's keep_hours lets go of them after six hours)."""
+    run = time.strftime("%Y%m%d_%H", time.gmtime())
+    top = os.path.join(root, "satscan")
+    names = []
+    for sat in sorted(os.listdir(top)) if os.path.isdir(top) else []:
+        d = os.path.join(top, sat)
+        for fr in sorted(x for x in os.listdir(d) if x[:1].isdigit() and os.path.isdir(os.path.join(d, x))):
+            for n in sorted(os.listdir(os.path.join(d, fr))):
+                p = os.path.join(d, fr, n)
+                if n.startswith(".") or n.endswith(".part"):
+                    continue
+                if sent.get(p) != os.path.getsize(p):
+                    names.append((f"{sat}/{fr}/{n}", p))
+    if not names:
+        return 0
+    # Each index goes last, so the page never lists a frame whose files are not there yet.
+    for sat in sorted(os.listdir(top)):
+        ip = os.path.join(top, sat, "index.json")
+        if os.path.exists(ip):
+            names.append((f"{sat}/index.json", ip))
+    if dry:
+        log(f"  satscan: {len(names)} files (not sent)")
+        return len(names)
+    batch, size, part = [], 0, 0
+
+    def flush():
+        nonlocal batch, size, part
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for arc, p in batch:
+                tf.add(p, arcname=arc, recursive=False)
+        post(base, key_path, run, "part", part, buf.getvalue(), region="satscan")
+        part += 1
+        batch, size = [], 0
+    for arc, p in names:
+        s = os.path.getsize(p)
+        if batch and size + s > PART_BYTES:
+            flush()
+        batch.append((arc, p))
+        size += s
+    if batch:
+        flush()
+    post(base, key_path, run, "commit", part, json.dumps({"job": "sat-scan", "keep_hours": 6}).encode(), region="satscan")
+    for arc, p in names:
+        if not arc.endswith("index.json"):
+            sent[p] = os.path.getsize(p)
+    return len(names)
+
+
 def build_tiles(base, key_path, root, done, dry, per_pass=4):
     """Satellite tiles (Dec 10, 2026): the colour products a phone cannot draw sharp itself, drawn here once per scan
     for the whole sector at the scan's own detail and uploaded (tiles/base under the satellite folder). The server
@@ -298,8 +352,19 @@ def main(argv=None):
     end = time.time() + a.loop * 60
     n_pass = 0
     tiles_done = set()
+    scans_done, scans_sent = set(), {}
     while True:
         t0 = time.time()
+        # The scans job packs the full disks whole for the page's graphics card (see send_scans).
+        if a.group == "scans":
+            try:
+                import sat_scanpack as SS
+                n = SS.run_pass(root, done=scans_done)
+                sent_n = send_scans(base, key_path, root, scans_sent, a.dry)
+                if n or sent_n:
+                    log(f"scans: packed {n}, sent {sent_n} files")
+            except Exception as e:                      # noqa: BLE001
+                log(f"scans: {e.__class__.__name__}")
         # The tiles job draws the colour products' tile pictures (see build_tiles).
         if a.group == "tiles":
             try:
