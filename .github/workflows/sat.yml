@@ -33,7 +33,7 @@ jobs:
         group: ${{ fromJSON((github.event.inputs.group && github.event.inputs.group != 'all') && format('["{0}"]', github.event.inputs.group) || '["boxes", "conus", "fulldisk", "world", "tiles", "scans"]') }}
     # One job a group at a time: a run asked for while one is going waits for it to end, then takes over.
     concurrency:
-      group: sat-${{ matrix.group }}${{ matrix.group == 'scans' && '-5' || '' }}
+      group: sat-${{ matrix.group }}${{ matrix.group == 'scans' && '-6' || '' }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
