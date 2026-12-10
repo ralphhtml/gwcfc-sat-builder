@@ -37,6 +37,8 @@ GROUPS = {
     "conus":    (120, [("east", "conus"), ("west", "conus")]),
     "fulldisk": (120, [("east", "fulldisk"), ("west", "fulldisk")]),
     "world":    (120, [("himawari", "fulldisk"), ("global", None), ("eumetsat", None)]),
+    # The colour products' tile pictures (see build_tiles), a job of their own so neither waits on the other.
+    "tiles":    (60, []),
 }
 
 # The builder keeps only the last couple of hours on its own disk: the server holds the archive.
@@ -296,10 +298,10 @@ def main(argv=None):
     tiles_done = set()
     while True:
         t0 = time.time()
-        # The CONUS job also draws the colour products' tile pictures (see build_tiles).
-        if a.group == "conus":
+        # The tiles job draws the colour products' tile pictures (see build_tiles).
+        if a.group == "tiles":
             try:
-                nt = build_tiles(base, key_path, root, tiles_done, a.dry)
+                nt = build_tiles(base, key_path, root, tiles_done, a.dry, per_pass=8)
                 if nt:
                     log(f"tiles: drew and sent {nt}")
             except Exception as e:                      # noqa: BLE001
