@@ -5,3 +5,7 @@ requests
 netCDF4
 eccodes
 h5py
+satpy
+eumdac
+h5netcdf
+pyresample
