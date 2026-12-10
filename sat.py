@@ -221,10 +221,12 @@ def build_tiles(base, key_path, root, done, dry, per_pass=4):
     out = os.path.join(root, "tiles", "base")
     now_ms = int(time.time() * 1000)
     todo = []
-    for post, sector in T.BUILD_SECTORS:
+    # (sat_post, not post: the loop variable must not hide post(), the upload, as it did on Dec 10, 2026, when
+    # every upload failed with "'str' object is not callable" and the server drew every scan itself.)
+    for sat_post, sector in T.BUILD_SECTORS:
         for pid in T.BUILD_PRODUCTS:
             try:
-                got = SPR.frames(post, pid, sector, now_ms, 12)
+                got = SPR.frames(sat_post, pid, sector, now_ms, 12)
             except Exception:                           # noqa: BLE001
                 got = None
             for f in reversed((got or {}).get("frames") or []):
