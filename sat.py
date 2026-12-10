@@ -89,9 +89,33 @@ def sign(msg, key_path):
         os.unlink(mp)
 
 
+# Where the parsing server can be reached right now: the same public record the page reads (Firestore piEndpoint/models).
+# The saved GWCFC_BASE secret pointed at an address that stopped answering, and every upload from Dec 9, 2026 on went
+# nowhere (the full disks, the tiles and the scans alike). The record is read again every five minutes, so a server that
+# moves mid-run is followed; the secret is used only when the record cannot be read. The address is never printed.
+_LIVE = {"url": "", "at": 0.0}
+LIVE_DOC = ("https://firestore.googleapis.com/v1/projects/gwcfc-radar/databases/(default)"
+            "/documents/piEndpoint/models")
+
+
+def live_base(fallback):
+    import requests
+    if time.time() - _LIVE["at"] < 300:
+        return _LIVE["url"] or fallback
+    _LIVE["at"] = time.time()
+    try:
+        r = requests.get(LIVE_DOC, timeout=15)
+        url = (((r.json() or {}).get("fields") or {}).get("url") or {}).get("stringValue") if r.ok else ""
+        _LIVE["url"] = url.strip().rstrip("/") if isinstance(url, str) and url.startswith("https://") else ""
+    except Exception:                                   # noqa: BLE001
+        _LIVE["url"] = ""
+    return _LIVE["url"] or fallback
+
+
 def post(base, key_path, run, kind, part, body, tries=5, region="satellite"):
     import requests
     last = ""
+    base = live_base(base)
     for n in range(tries):
         sha = hashlib.sha256(body).hexdigest()
         ts = str(int(time.time()))
