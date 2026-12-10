@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import re
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -353,6 +354,7 @@ def main(argv=None):
     n_pass = 0
     tiles_done = set()
     scans_done, scans_sent = set(), {}
+    scans_warned = [0, 0]
     while True:
         t0 = time.time()
         # The scans job packs the full disks whole for the page's graphics card (see send_scans).
@@ -363,8 +365,17 @@ def main(argv=None):
                 sent_n = send_scans(base, key_path, root, scans_sent, a.dry)
                 if n or sent_n:
                     log(f"scans: packed {n}, sent {sent_n} files")
+                if sent_n and not scans_warned[1]:
+                    scans_warned[1] = 1
+                    print(f"::notice title=scans::first upload went through ({sent_n} files)", flush=True)
             except Exception as e:                      # noqa: BLE001
                 log(f"scans: {e.__class__.__name__}")
+                # Shown on the run's page (the rest of the log is sealed): the kind of failure and any HTTP status,
+                # never an address.
+                m = re.search(r"HTTP \d{3}[^:]{0,80}", str(e))
+                if time.time() - scans_warned[0] > 600:
+                    scans_warned[0] = time.time()
+                    print(f"::warning title=scans::{e.__class__.__name__} {m.group(0) if m else ''}".strip(), flush=True)
         # The tiles job draws the colour products' tile pictures (see build_tiles).
         if a.group == "tiles":
             try:
