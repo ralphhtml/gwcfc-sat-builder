@@ -33,8 +33,10 @@ jobs:
         group: ${{ fromJSON((github.event.inputs.group && github.event.inputs.group != 'all') && format('["{0}"]', github.event.inputs.group) || '["boxes", "conus", "fulldisk", "world", "tiles", "scans"]') }}
     # One job a group at a time: a run asked for while one is going waits for it to end, then takes over.
     concurrency:
-      group: sat-${{ matrix.group }}${{ matrix.group == 'scans' && '-7' || '' }}
-      cancel-in-progress: false
+      group: sat-${{ matrix.group }}${{ matrix.group == 'scans' && '-8' || '' }}
+      # A new scans job replaces the one running (Dec 10, 2026): renaming this queue to start new code at once left
+      # five old scans loops running side by side, each rewriting the scan lists with its older code.
+      cancel-in-progress: ${{ matrix.group == 'scans' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
