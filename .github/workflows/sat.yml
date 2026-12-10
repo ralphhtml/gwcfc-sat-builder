@@ -33,7 +33,7 @@ jobs:
         group: ${{ fromJSON((github.event.inputs.group && github.event.inputs.group != 'all') && format('["{0}"]', github.event.inputs.group) || '["boxes", "conus", "fulldisk", "world", "tiles", "scans"]') }}
     # One job a group at a time: a run asked for while one is going waits for it to end, then takes over.
     concurrency:
-      group: sat-${{ matrix.group }}${{ matrix.group == 'scans' && '-3' || '' }}
+      group: sat-${{ matrix.group }}${{ matrix.group == 'scans' && '-4' || '' }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -46,6 +46,9 @@ jobs:
         env:
           GWCFC_BASE: ${{ secrets.GWCFC_BASE }}
           GWCFC_UPLOAD_KEY: ${{ secrets.GWCFC_UPLOAD_KEY }}
+          # Meteosat's full disks for the scans job, from EUMETSAT's Data Store (the repository's own key).
+          EUMETSAT_CONSUMER_KEY: ${{ secrets.EUMETSAT_CONSUMER_KEY }}
+          EUMETSAT_CONSUMER_SECRET: ${{ secrets.EUMETSAT_CONSUMER_SECRET }}
           GROUP: ${{ matrix.group }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
