@@ -44,6 +44,9 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -q -r requirements.txt
+      # MTG's FCI scans need EUMETSAT's FCIDECOMP filter (inside hdf5plugin). HDF5 reads HDF5_PLUGIN_PATH when it
+      # starts, so it is set for the whole job here, before any Python starts (Dec 11, 2026).
+      - run: echo "HDF5_PLUGIN_PATH=$(python3 -c 'import hdf5plugin; print(hdf5plugin.PLUGINS_PATH)')" >> "$GITHUB_ENV"
       - name: Draw and upload
         env:
           GWCFC_BASE: ${{ secrets.GWCFC_BASE }}
