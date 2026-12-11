@@ -37,7 +37,10 @@ GROUPS = {
                        ("himawari", "japan"), ("himawari", "target")]),
     "conus":    (120, [("east", "conus"), ("west", "conus")]),
     "fulldisk": (120, [("east", "fulldisk"), ("west", "fulldisk")]),
-    "world":    (120, [("himawari", "fulldisk"), ("global", None), ("eumetsat", None)]),
+    "world":    (120, [("himawari", "fulldisk"), ("global", None)]),
+    # Meteosat (EUMETView's pictures) in a job of its own (Dec 11, 2026): sharing the world job, its fifty-odd products
+    # came round once in one to two hours. Passes run back to back, the most-wanted products first in each.
+    "eumetsat": (60,  [("eumetsat", None)]),
     # The colour products' tile pictures (see build_tiles), a job of their own so neither waits on the other.
     "tiles":    (60, []),
     # The full disks packed whole for the page's graphics card (sat_scanpack in the site's code): GOES-East and West,

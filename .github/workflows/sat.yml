@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       group:
-        description: "One group (boxes, conus, fulldisk, world, tiles, scans), or all"
+        description: "One group (boxes, conus, fulldisk, world, eumetsat, tiles, scans), or all"
         required: false
         default: "all"
   push:
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON((github.event.inputs.group && github.event.inputs.group != 'all') && format('["{0}"]', github.event.inputs.group) || '["boxes", "conus", "fulldisk", "world", "tiles", "scans"]') }}
+        group: ${{ fromJSON((github.event.inputs.group && github.event.inputs.group != 'all') && format('["{0}"]', github.event.inputs.group) || '["boxes", "conus", "fulldisk", "world", "eumetsat", "tiles", "scans"]') }}
     # One job a group at a time: a run asked for while one is going waits for it to end, then takes over.
     concurrency:
       group: sat-${{ matrix.group }}${{ matrix.group == 'scans' && '-8' || '' }}
