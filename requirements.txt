@@ -9,3 +9,4 @@ satpy
 eumdac>=4.0
 h5netcdf
 pyresample
+hdf5plugin>=7.1
