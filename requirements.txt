@@ -6,6 +6,6 @@ netCDF4
 eccodes
 h5py
 satpy
-eumdac
+eumdac>=4.0
 h5netcdf
 pyresample

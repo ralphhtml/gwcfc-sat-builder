@@ -42,7 +42,13 @@ def nc_vars(path):
 
 
 def main():
-    tok = eumdac.AccessToken((os.environ["EUMETSAT_CONSUMER_KEY"].strip(), os.environ["EUMETSAT_CONSUMER_SECRET"].strip()))
+    # EUMETSAT's new sign-in (Dec 11, 2026), the account's username and password, when set up; the old key otherwise.
+    if os.environ.get("EUMDAC_USER", "").strip() and os.environ.get("EUMDAC_PW", ""):
+        from eumdac.auth import Creds
+        from eumdac.token import OAuth2Token
+        tok = OAuth2Token().set_credentials(Creds(os.environ["EUMDAC_USER"].strip(), os.environ["EUMDAC_PW"]))
+    else:
+        tok = eumdac.AccessToken((os.environ["EUMETSAT_CONSUMER_KEY"].strip(), os.environ["EUMETSAT_CONSUMER_SECRET"].strip()))
     store = eumdac.DataStore(tok)
     now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
     res = {}

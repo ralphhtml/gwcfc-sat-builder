@@ -51,6 +51,9 @@ jobs:
           # Meteosat's full disks for the scans job, from EUMETSAT's Data Store (the repository's own key).
           EUMETSAT_CONSUMER_KEY: ${{ secrets.EUMETSAT_CONSUMER_KEY }}
           EUMETSAT_CONSUMER_SECRET: ${{ secrets.EUMETSAT_CONSUMER_SECRET }}
+          # EUMETSAT's new sign-in (Dec 11, 2026): the account's username and password, where its licences live.
+          EUMDAC_USER: ${{ secrets.EUMDAC_USER }}
+          EUMDAC_PW: ${{ secrets.EUMDAC_PW }}
           GROUP: ${{ matrix.group }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
