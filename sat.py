@@ -37,7 +37,10 @@ GROUPS = {
                        ("himawari", "japan"), ("himawari", "target")]),
     "conus":    (120, [("east", "conus"), ("west", "conus")]),
     "fulldisk": (120, [("east", "fulldisk"), ("west", "fulldisk")]),
-    "world":    (120, [("himawari", "fulldisk"), ("global", None)]),
+    "world":    (120, [("himawari", "fulldisk")]),
+    # Global in a job of its own (Dec 12, 2026): behind the Himawari full disk in "world" it was never reached when
+    # that build hung, and the Global satellite showed "Not built" for days. Alone it builds in about 80 seconds.
+    "global":   (30, [("global", None)]),
     # Meteosat (EUMETView's pictures) in a job of its own (Dec 11, 2026): sharing the world job, its fifty-odd products
     # came round once in one to two hours. Passes run back to back, the most-wanted products first in each.
     "eumetsat": (60,  [("eumetsat", None)]),
