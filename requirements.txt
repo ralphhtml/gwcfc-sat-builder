@@ -2,12 +2,15 @@ numpy
 scipy
 pillow
 requests
-netCDF4
+# netCDF4, h5py and hdf5plugin pinned to one HDF5 line (1.14), Dec 13 2026: unpinned, netCDF4 brought HDF5 2.2 and h5py==3.12.1
+# HDF5 2.0, and the FCI decompression filter (hdf5plugin, built for h5py's) crashed or failed inside netCDF4 on every
+# MTG scan. This set is known to read FCI with HDF5_PLUGIN_PATH.
+netCDF4==1.7.2
 eccodes
 h5py
 satpy
 eumdac>=4.0
 h5netcdf
 pyresample
-hdf5plugin>=7.1
+hdf5plugin==5.0.0
 fsspec
