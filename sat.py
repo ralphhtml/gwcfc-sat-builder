@@ -46,9 +46,19 @@ GROUPS = {
     "eumetsat": (60,  [("eumetsat", None)]),
     # The colour products' tile pictures (see build_tiles), a job of their own so neither waits on the other.
     "tiles":    (60, []),
+    # Every other colour product as tiles too (Dec 13, 2026): Air Mass, Dust, Night Microphysics and the rest were left
+    # to each browser, which read about 17 MB of NOAA's files a frame and took 20 to 30 seconds a loop. Two more jobs
+    # of their own, so the daytime products above are not held up: the infrared mixes (cheap, 2 km) and the rest.
+    "tilesir":  (60, []),
+    "tilesday": (60, []),
     # The full disks packed whole for the page's graphics card (sat_scanpack in the site's code): GOES-East and West,
     # Himawari and GK2A, each band's newest scan as one small file, kept six hours on the server.
     "scans":    (60, []),
+}
+# The products each extra tiles job draws (read by sat_tiles.BUILD_PRODUCTS when it is first imported).
+TILE_SETS = {
+    "tilesir": "airmass,dust,firetemp,nightmicro,nightfog,microphysics24,ash,so2,splitwindow,tropicalairmass,wvirdiff,diffwv,simplewv,refl39,firediff,firehotspot",
+    "tilesday": "daymicro,daymicrowinter,daycloudconvection,daycloudtype,daylandcloudfire,convstorms,falsecolor,overview,rocketplume,snow,blowingsnow",
 }
 
 # The builder keeps only the last couple of hours on its own disk: the server holds the archive.
@@ -377,6 +387,8 @@ def main(argv=None):
     root = SP.OUT_DIR
     os.makedirs(root, exist_ok=True)
     eng = SE.Engine()
+    if a.group in TILE_SETS:
+        os.environ["GWCFC_SAT_TILE_PRODUCTS"] = TILE_SETS[a.group]
     E = None
     sent = {x: {} for x in range(len(items))}
     state = {x: {} for x in range(len(items))}
@@ -407,7 +419,7 @@ def main(argv=None):
                     scans_warned[0] = time.time()
                     print(f"::warning title=scans::{e.__class__.__name__} {m.group(0) if m else ''}".strip(), flush=True)
         # The tiles job draws the colour products' tile pictures (see build_tiles).
-        if a.group == "tiles":
+        if a.group in ("tiles", "tilesir", "tilesday"):
             try:
                 nt = build_tiles(base, key_path, root, tiles_done, a.dry, per_pass=8)
                 if nt:
