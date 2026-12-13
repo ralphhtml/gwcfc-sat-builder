@@ -396,13 +396,21 @@ def main(argv=None):
     n_pass = 0
     tiles_done = set()
     scans_done, scans_sent = set(), {}
-    scans_warned = [0, 0]
+    scans_warned = [0, 0, 0]
     while True:
         t0 = time.time()
         # The scans job packs the full disks whole for the page's graphics card (see send_scans).
         if a.group == "scans":
             try:
                 import sat_scanpack as SS
+                # Once a run: the server's own index, so the index sent from this fresh machine keeps the older frames
+                # the server still holds (an older pipeline.bin has no seed_published and is passed over).
+                if not scans_warned[2] and hasattr(SS, "seed_published"):
+                    scans_warned[2] = 1
+                    try:
+                        SS.seed_published(root, live_base(base))
+                    except Exception:                    # noqa: BLE001
+                        pass
                 n = SS.run_pass(root, done=scans_done)
                 sent_n = send_scans(base, key_path, root, scans_sent, a.dry)
                 if n or sent_n:
