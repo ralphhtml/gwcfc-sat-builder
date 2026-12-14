@@ -14,6 +14,7 @@ signing key come from the environment (repository secrets) and are never printed
 """
 import argparse
 import base64
+import calendar
 import hashlib
 import io
 import json
@@ -191,10 +192,126 @@ def frames_for(root, rel, stamps):
     return {"dir": rel, "head": head, "products": prods} if prods else None
 
 
+# -- The pictures on Hugging Face (Dec 15, 2026) -------------------------------------------------------------------
+# Off the parsing server too: with GWCFC_HF_PIC_REPO set (and HF_TOKEN), each pass's new pictures go to that dataset in
+# the server's layout (satellite/<sat>/<sector>/<frame>/<product>.webp and the sector's manifest.json), one commit a
+# pass. The server merged each upload's frames into the sector's manifest; here the builder does it, reading the
+# manifest from the dataset first, and lets go of frames older than GWCFC_HF_PIC_KEEP_H hours (the page plays the last
+# twelve) in the same commit. Without the setting nothing changes: the pictures go to the server as before.
+HF_PIC_REPO = (os.environ.get("GWCFC_HF_PIC_REPO") or "").strip()
+PIC_KEEP_H = float(os.environ.get("GWCFC_HF_PIC_KEEP_H") or 12)
+_HF_PIC_API = {"api": None}
+
+
+def hf_pic_on():
+    return hf_on() and bool(HF_PIC_REPO)
+
+
+def _stamp_epoch(t):
+    for f in ("%Y%m%d_%H%M%S", "%Y%m%d_%H%M"):
+        try:
+            return calendar.timegm(time.strptime(str(t), f))
+        except (ValueError, TypeError):
+            continue
+    return None
+
+
+def _hf_pic_manifest(rel):
+    import requests
+    try:
+        r = requests.get(f"https://huggingface.co/datasets/{HF_PIC_REPO}/resolve/main/satellite/{rel}/manifest.json",
+                         params={"t": str(int(time.time()))}, timeout=30)
+        if r.status_code == 200:
+            man = r.json()
+            if isinstance(man, dict) and isinstance(man.get("products"), dict):
+                return man
+    except Exception:                                   # noqa: BLE001
+        pass
+    return {"products": {}}
+
+
+def hf_pic_upload(root, rel, names, spec):
+    """One sector's new pictures, its merged manifest and the removal of its frames past PIC_KEEP_H: one commit."""
+    from huggingface_hub import HfApi, CommitOperationAdd, CommitOperationDelete
+    if _HF_PIC_API["api"] is None:
+        _HF_PIC_API["api"] = HfApi(token=os.environ["HF_TOKEN"].strip())
+    api = _HF_PIC_API["api"]
+    sec = os.path.join(root, *rel.split("/"))
+    man = _hf_pic_manifest(rel)
+    for k, v in ((spec or {}).get("head") or {}).items():
+        if k not in ("products", "updated") and k not in man and isinstance(v, (str, int, float)):
+            man[k] = v
+    for key, p in ((spec or {}).get("products") or {}).items():
+        cur = man["products"].get(key) if isinstance(man["products"].get(key), dict) else {}
+        frames = {fr["t"]: fr for fr in (cur.get("frames") or []) if isinstance(fr, dict) and "t" in fr}
+        for fr in p.get("frames") or []:
+            t = fr.get("t") if isinstance(fr, dict) else None
+            if not isinstance(t, str):
+                continue
+            name = next((n for n in (f"{key}.webp", f"{key}.png") if os.path.isfile(os.path.join(sec, t, n))), None)
+            if not name:
+                continue
+            frames[t] = {"t": t, "file": f"{t}/{name}", "bounds": fr.get("bounds")}
+        cur = dict(cur, frames=sorted(frames.values(), key=lambda x: x["t"]))
+        for f in ("label", "built"):
+            if p.get(f) is not None:
+                cur[f] = p[f]
+        man["products"][key] = cur
+    # Frames past the keep go: from the manifest, and their folders from the dataset (only folders a manifest listed,
+    # so every removal names something that is there).
+    cut = time.time() - PIC_KEEP_H * 3600
+    listed_before, kept = set(), set()
+    for p in man["products"].values():
+        fr_all = p.get("frames") or []
+        listed_before.update(fr["t"] for fr in fr_all)
+        p["frames"] = [fr for fr in fr_all if (_stamp_epoch(fr["t"]) or 0) >= cut]
+        kept.update(fr["t"] for fr in p["frames"])
+    new_stamps = {fr for fr, _ in names}
+    gone = sorted(t for t in listed_before - kept if t not in new_stamps)
+    man["updated"] = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
+    ops = [CommitOperationDelete(path_in_repo=f"satellite/{rel}/{t}/", is_folder=True) for t in gone]
+    ops += [CommitOperationAdd(path_in_repo=f"satellite/{rel}/{fr}/{n}", path_or_fileobj=os.path.join(sec, fr, n))
+            for fr, n in names]
+    ops.append(CommitOperationAdd(path_in_repo=f"satellite/{rel}/manifest.json",
+                                  path_or_fileobj=json.dumps(man, separators=(",", ":")).encode()))
+    for k in range(6):
+        try:
+            api.create_commit(HF_PIC_REPO, repo_type="dataset", operations=ops,
+                              commit_message=f"satellite {rel}: {len(names)} files, {len(gone)} old frames removed")
+            return len(gone)
+        except Exception as e:                          # noqa: BLE001
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            # A folder named for removal that is already gone (another run took it) fails the whole commit: try
+            # again without the removals, which the next pass makes again.
+            if code == 404 and any(isinstance(o, CommitOperationDelete) for o in ops):
+                ops = [o for o in ops if not isinstance(o, CommitOperationDelete)]
+                continue
+            if k == 5 or code not in (408, 409, 412, 429, 500, 502, 503, 504, None):
+                log(f"hf: satellite {rel} commit failed: {code} {str(e)[:160]}")
+                raise RuntimeError(f"hf commit failed ({code or e.__class__.__name__})")
+            time.sleep(min(60, 5 * 2 ** k))
+    return 0
+
+
 def upload(base, key_path, root, job, rels, sent, state, dry):
     """Send what is new under these sector folders, then check in. Returns how many files went."""
     run = time.strftime("%Y%m%d_%H", time.gmtime())
     total = 0
+    if hf_pic_on() and not dry:
+        for rel in rels:
+            fresh = new_files(root, rel, sent)
+            if not fresh:
+                continue
+            names = [(fr, n) for fr in sorted(fresh) for n in fresh[fr]]
+            gone = hf_pic_upload(root, rel, names, frames_for(root, rel, set(fresh)))
+            for fr, n in names:
+                sent[f"{rel}/{fr}/{n}"] = os.path.getsize(os.path.join(root, *rel.split("/"), fr, n))
+            total += len(names)
+            log(f"  {rel}: {len(names)} files to Hugging Face, {gone} old frames removed")
+        if len(sent) > 20000:
+            for k in [k for k in sent if not os.path.exists(os.path.join(root, *k.split("/")))]:
+                sent.pop(k, None)
+        return total
     for rel in rels:
         fresh = new_files(root, rel, sent)
         if not fresh:
