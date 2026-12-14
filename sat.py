@@ -274,7 +274,8 @@ def hf_api():
         try:
             _HF["api"].create_repo(HF_SAT_REPO, repo_type="dataset", private=False, exist_ok=True)
         except Exception as e:                          # noqa: BLE001
-            log(f"hf: the dataset could not be made ({e.__class__.__name__})")
+            code = getattr(getattr(e, "response", None), "status_code", "?")
+            log(f"hf: {HF_SAT_REPO} could not be made or checked ({e.__class__.__name__} {code})")
         _HF["ready"] = True
     return _HF["api"]
 
@@ -304,10 +305,13 @@ def hf_send_scans(root, names, log_label="satscan"):
         except Exception as e:                          # noqa: BLE001
             code = getattr(getattr(e, "response", None), "status_code", None)
             if k == 5 or code not in (408, 409, 412, 429, 500, 502, 503, 504, None):
+                log(f"hf: commit to {HF_SAT_REPO} failed: {code} {str(e)[:160]}")
                 raise RuntimeError(f"hf commit failed ({code or e.__class__.__name__})")
             time.sleep(min(60, 5 * 2 ** k))
-    # Removed files stay in the history until it is squashed: every three hours.
-    if time.time() - _HF["squashed"] > 3 * 3600:
+    # Removed files stay in the history until it is squashed: every three hours, on a dataset of its own only (a shared
+    # one, the models' gwcfc-models-4, is squashed by the model builder's own prune, and squashing it from here would
+    # race the models' commits).
+    if HF_SAT_REPO == "gwcfc/gwcfc-sat" and time.time() - _HF["squashed"] > 3 * 3600:
         _HF["squashed"] = time.time()
         try:
             api.super_squash_history(repo_id=HF_SAT_REPO, repo_type="dataset", commit_message="Squash history: old scans freed")
