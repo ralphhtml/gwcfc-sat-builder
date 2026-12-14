@@ -51,6 +51,9 @@ jobs:
         env:
           GWCFC_BASE: ${{ secrets.GWCFC_BASE }}
           GWCFC_UPLOAD_KEY: ${{ secrets.GWCFC_UPLOAD_KEY }}
+          # Hugging Face write token (gwcfc organisation): the packed scans go to the dataset gwcfc/gwcfc-sat instead
+          # of the parsing server when it is set (see hf_send_scans in sat.py). Unset, nothing changes.
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           # Meteosat's full disks for the scans job, from EUMETSAT's Data Store (the repository's own key).
           EUMETSAT_CONSUMER_KEY: ${{ secrets.EUMETSAT_CONSUMER_KEY }}
           EUMETSAT_CONSUMER_SECRET: ${{ secrets.EUMETSAT_CONSUMER_SECRET }}

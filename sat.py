@@ -251,6 +251,72 @@ def upload(base, key_path, root, job, rels, sent, state, dry):
     return total
 
 
+# -- The packed scans on Hugging Face (Dec 14, 2026) ---------------------------------------------------------------
+# Off the parsing server, whose disk filled: the scans and their indexes go to the public dataset gwcfc/gwcfc-sat in
+# the same layout (satscan/<sat>/index.json, satscan/<sat>/<frame>/...), one commit a pass, the frames older than six
+# hours removed in that same commit, and the dataset's history squashed every few hours so removed files stop taking
+# room. Only with the repository secret HF_TOKEN (a Hugging Face write token for the gwcfc organisation); without it
+# the scans go to the server as before. The page reads whichever copy is fresh.
+HF_SAT_REPO = os.environ.get("GWCFC_HF_SAT_REPO") or "gwcfc/gwcfc-sat"
+SCAN_KEEP_H = 6
+_HF = {"api": None, "ready": False, "squashed": 0.0}
+
+
+def hf_on():
+    return bool((os.environ.get("HF_TOKEN") or "").strip())
+
+
+def hf_api():
+    if _HF["api"] is None:
+        from huggingface_hub import HfApi
+        _HF["api"] = HfApi(token=os.environ["HF_TOKEN"].strip())
+    if not _HF["ready"]:
+        try:
+            _HF["api"].create_repo(HF_SAT_REPO, repo_type="dataset", private=False, exist_ok=True)
+        except Exception as e:                          # noqa: BLE001
+            log(f"hf: the dataset could not be made ({e.__class__.__name__})")
+        _HF["ready"] = True
+    return _HF["api"]
+
+
+def hf_send_scans(root, names, log_label="satscan"):
+    """One commit: the new scan files, each satellite's index last in the list, and the frames past SCAN_KEEP_H gone."""
+    from huggingface_hub import CommitOperationAdd, CommitOperationDelete
+    api = hf_api()
+    ops = [CommitOperationAdd(path_in_repo="satscan/" + arc, path_or_fileobj=p) for arc, p in names]
+    cut = time.strftime("%Y%m%d_%H%M", time.gmtime(time.time() - SCAN_KEEP_H * 3600))
+    gone = 0
+    try:
+        for e in api.list_repo_tree(HF_SAT_REPO, repo_type="dataset", path_in_repo="satscan", recursive=False):
+            sat = e.path.split("/")[-1]
+            for fr in api.list_repo_tree(HF_SAT_REPO, repo_type="dataset", path_in_repo=e.path, recursive=False):
+                name = fr.path.split("/")[-1]
+                if re.fullmatch(r"\d{8}_\d{4}", name) and name < cut and not any(a.startswith(f"{sat}/{name}/") for a, _ in names):
+                    ops.insert(0, CommitOperationDelete(path_in_repo=fr.path + "/", is_folder=True))
+                    gone += 1
+    except Exception:                                   # noqa: BLE001  (an empty dataset has no satscan folder yet)
+        pass
+    for k in range(6):
+        try:
+            api.create_commit(HF_SAT_REPO, repo_type="dataset", operations=ops,
+                              commit_message=f"{log_label}: {len(names)} files, {gone} old frames removed")
+            break
+        except Exception as e:                          # noqa: BLE001
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            if k == 5 or code not in (408, 409, 412, 429, 500, 502, 503, 504, None):
+                raise RuntimeError(f"hf commit failed ({code or e.__class__.__name__})")
+            time.sleep(min(60, 5 * 2 ** k))
+    # Removed files stay in the history until it is squashed: every three hours.
+    if time.time() - _HF["squashed"] > 3 * 3600:
+        _HF["squashed"] = time.time()
+        try:
+            api.super_squash_history(repo_id=HF_SAT_REPO, repo_type="dataset", commit_message="Squash history: old scans freed")
+            log("hf: history squashed")
+        except Exception as e:                          # noqa: BLE001
+            log(f"hf: squash skipped ({e.__class__.__name__})")
+    return gone
+
+
 def send_scans(base, key_path, root, sent, dry):
     """The packed full disks not sent yet, with each satellite's index, into the server's satscan folder (frames
     there are named for their time, so the commit's keep_hours lets go of them after six hours)."""
@@ -275,6 +341,13 @@ def send_scans(base, key_path, root, sent, dry):
             names.append((f"{sat}/index.json", ip))
     if dry:
         log(f"  satscan: {len(names)} files (not sent)")
+        return len(names)
+    if hf_on():
+        gone = hf_send_scans(root, names)
+        log(f"  satscan: {len(names)} files to Hugging Face, {gone} old frames removed")
+        for arc, p in names:
+            if not arc.endswith("index.json"):
+                sent[p] = os.path.getsize(p)
         return len(names)
     batch, size, part = [], 0, 0
 
@@ -408,7 +481,7 @@ def main(argv=None):
                 if not scans_warned[2] and hasattr(SS, "seed_published"):
                     scans_warned[2] = 1
                     try:
-                        SS.seed_published(root, live_base(base))
+                        SS.seed_published(root, (f"https://huggingface.co/datasets/{HF_SAT_REPO}/resolve/main" if hf_on() else live_base(base)))
                     except Exception:                    # noqa: BLE001
                         pass
                 n = SS.run_pass(root, done=scans_done)
