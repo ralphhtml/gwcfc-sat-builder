@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON((github.event.inputs.group && github.event.inputs.group != 'all') && format('["{0}"]', github.event.inputs.group) || '["boxes", "conus", "fulldisk", "world", "global", "eumetsat", "tiles", "tilesir", "tilesday", "scans"]') }}
+        group: ${{ fromJSON((github.event.inputs.group && github.event.inputs.group != 'all') && format('["{0}"]', github.event.inputs.group) || '["eumetsat", "scans"]') }}
     # One job a group at a time: a run asked for while one is going waits for it to end, then takes over.
     concurrency:
       group: sat-${{ matrix.group }}${{ matrix.group == 'scans' && '-8' || '' }}
@@ -61,9 +61,20 @@ jobs:
           EUMDAC_USER: ${{ secrets.EUMDAC_USER }}
           EUMDAC_PW: ${{ secrets.EUMDAC_PW }}
           GROUP: ${{ matrix.group }}
+          # Nothing to the parsing server (Dec 15, 2026): pictures and scans go only to Hugging Face. The GOES,
+          # Himawari, GK2A and world picture groups and the GOES/Himawari/GK2A scans run in the model builder
+          # (satpic-hf.yml, satscan-hf.yml), so this repository keeps only what needs its EUMETSAT keys: the Meteosat
+          # pictures and the Meteosat scans. The tiles groups are off (they only fed the server's tile cutter).
+          GWCFC_NO_SERVER: "1"
+          GWCFC_HF_PIC_REPO: gwcfc/gwcfc-models-3
+          GWCFC_HF_SAT_REPO: gwcfc/gwcfc-models-4
+          GWCFC_SCAN_SATS: mtg,iodc
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
+          # Only the Meteosat groups run here now (see GWCFC_NO_SERVER above): a chained run of an old group ends
+          # at once and asks for no next one, so the old chains stop by themselves.
+          case "$GROUP" in eumetsat|scans) ;; *) echo "$GROUP runs in the model builder now"; exit 0 ;; esac
           # The next run of this group, asked for once this one has gone 15 minutes: a job that fails sooner than
           # that (no secrets yet, something broken) asks for none, so a fault cannot start runs without end.
           ( sleep 900 && gh workflow run sat.yml --repo "$REPO" --ref main -f group="$GROUP" \

@@ -129,7 +129,18 @@ def live_base(fallback):
     return _LIVE["url"] or fallback
 
 
+# Nothing goes to the parsing server with GWCFC_NO_SERVER=1 (Dec 15, 2026: Ralph, "nothing on the server, like at
+# all"). The pictures and scans go to Hugging Face instead (hf_pic_upload, hf_send_scans); without HF_TOKEN a group
+# then sends nothing at all rather than falling back to the server.
+NO_SERVER = (os.environ.get("GWCFC_NO_SERVER") or "").strip() == "1"
+# The satellites the scans job packs (comma list of sat_scanpack.SATS keys; empty means all), so two builders can each
+# take their own satellites without writing over each other's index.
+SCAN_SATS = [x.strip() for x in (os.environ.get("GWCFC_SCAN_SATS") or "").split(",") if x.strip()] or None
+
+
 def post(base, key_path, run, kind, part, body, tries=5, region="satellite"):
+    if NO_SERVER:
+        raise RuntimeError("server uploads are off (GWCFC_NO_SERVER)")
     import requests
     last = ""
     base = live_base(base)
@@ -602,10 +613,13 @@ def main(argv=None):
                 if not scans_warned[2] and hasattr(SS, "seed_published"):
                     scans_warned[2] = 1
                     try:
-                        SS.seed_published(root, (f"https://huggingface.co/datasets/{HF_SAT_REPO}/resolve/main" if hf_on() else live_base(base)))
+                        if hf_on() or not NO_SERVER:
+                            SS.seed_published(root, (f"https://huggingface.co/datasets/{HF_SAT_REPO}/resolve/main" if hf_on() else live_base(base)))
                     except Exception:                    # noqa: BLE001
                         pass
-                n = SS.run_pass(root, done=scans_done)
+                if NO_SERVER and not hf_on():
+                    raise RuntimeError("no HF_TOKEN and server uploads are off: nothing to send to")
+                n = SS.run_pass(root, sats=SCAN_SATS, done=scans_done)
                 sent_n = send_scans(base, key_path, root, scans_sent, a.dry)
                 if n or sent_n:
                     log(f"scans: packed {n}, sent {sent_n} files")
@@ -621,7 +635,7 @@ def main(argv=None):
                     scans_warned[0] = time.time()
                     print(f"::warning title=scans::{e.__class__.__name__} {m.group(0) if m else ''}".strip(), flush=True)
         # The tiles job draws the colour products' tile pictures (see build_tiles).
-        if a.group in ("tiles", "tilesir", "tilesday"):
+        if a.group in ("tiles", "tilesir", "tilesday") and not NO_SERVER:
             try:
                 nt = build_tiles(base, key_path, root, tiles_done, a.dry, per_pass=8)
                 if nt:
